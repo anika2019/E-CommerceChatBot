@@ -1,3 +1,8 @@
+import os
+
+# Must run before `import chromadb` (same as main.py when app starts from Streamlit).
+os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
+
 import pandas as pd
 from pathlib import Path
 import chromadb
@@ -5,7 +10,6 @@ from chromadb.utils import embedding_functions
 from groq import Groq
 from groq import APIStatusError
 from dotenv import load_dotenv
-import os
 
 load_dotenv()
 

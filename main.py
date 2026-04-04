@@ -1,3 +1,8 @@
+import os
+
+# ChromaDB → OpenTelemetry uses protobuf; pure-Python impl avoids import crashes on some hosts (e.g. Streamlit Cloud + Py3.14).
+os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
+
 import streamlit as st
 from router import router
 from faq import faq_chain, ingest_faq_data_in_chromadb
