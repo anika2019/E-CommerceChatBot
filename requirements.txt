@@ -1,6 +1,7 @@
 streamlit
-# ChromaDB + OpenTelemetry: pin protobuf to reduce FieldDescriptor / generated-code mismatches on Cloud
-protobuf>=4.25.3,<5
+# ChromaDB + OpenTelemetry. Use Python 3.12 on Streamlit Cloud (Deploy → Advanced settings).
+# Python 3.14 raises: TypeError: Metaclasses with custom tp_new are not supported (protobuf / gRPC stack).
+protobuf>=4.25.3,<6
 semantic-router
 chromadb
 pandas
