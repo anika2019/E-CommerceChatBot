@@ -3,10 +3,14 @@ from pathlib import Path
 import chromadb
 from chromadb.utils import embedding_functions
 from groq import Groq
+from groq import APIStatusError
 from dotenv import load_dotenv
 import os
 
 load_dotenv()
+
+# gpt-oss-120b on free/on_demand often exceeds TPM; use a small instant model unless overridden.
+_DEFAULT_GROQ_MODEL = "llama-3.1-8b-instant"
 
 
 
@@ -53,24 +57,46 @@ def get_relevant_faq_from_chromadb(query: str):
         
     return results
 
+def _truncate_context(text: str, max_chars: int = 6000) -> str:
+    if len(text) <= max_chars:
+        return text
+    return text[:max_chars] + "\n…"
+
+
+def _groq_model() -> str:
+    return os.getenv("GROQ_MODEL") or _DEFAULT_GROQ_MODEL
+
+
 def get_answer_from_groq(query: str, context: str):
-    prompt = f'''Given the following context and question, generate answer based on this context only.
-    If the answer is not found in the context, kindly state "I don't know". Don't try to make up an answer.
-    
-    CONTEXT: {context}
-    
-    QUESTION: {query}
-    '''
+    context = _truncate_context(context)
+    prompt = f"""Answer using only the context. If missing, say "I don't know".
+
+CONTEXT:
+{context}
+
+QUESTION: {query}"""
     completion = groq_Client.chat.completions.create(
-        model=os.getenv("GROQ_MODEL"),
+        model=_groq_model(),
         messages=[
             {
                 'role': 'user',
                 'content': prompt
             }
-        ]
+        ],
+        max_tokens=512,
+        temperature=0.2,
     )
     return completion.choices[0].message.content
+
+
+def _faq_answer_without_llm(results) -> str:
+    """Retrieved FAQ text is already natural language; use when Groq fails or to save tokens."""
+    parts = [r.get("answer", "").strip() for r in results["metadatas"][0] if r.get("answer")]
+    if not parts:
+        return "I'm sorry, I couldn't find a clear answer for that."
+    if len(parts) == 1:
+        return parts[0]
+    return "Here is what I found:\n\n" + "\n\n".join(f"• {p}" for p in parts)
 
 
 def faq_chain(query: str):
@@ -83,8 +109,13 @@ def faq_chain(query: str):
     context = "\n\n".join([r.get('answer') for r in results['metadatas'][0]])
     
     print("Context retrieved from DB:\n", context)
-    answer = get_answer_from_groq(query, context)
-    return answer
+    try:
+        return get_answer_from_groq(query, context)
+    except APIStatusError as e:
+        # 413 / rate limits: still show helpful text on the Streamlit UI
+        if getattr(e, "status_code", None) in (413, 429):
+            return _faq_answer_without_llm(results)
+        raise
 
 
 if __name__ == "__main__":

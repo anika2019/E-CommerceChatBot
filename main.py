@@ -9,15 +9,19 @@ path_to_faq_data = Path(__file__).parent / "app" / "resources" / "faq_data.csv"
 ingest_faq_data_in_chromadb(path_to_faq_data=path_to_faq_data)
 
 def assistant_response(query: str):
-    route = router(text=query).name
-    if route == "faq":
-        return faq_chain(query)
-    elif route == "product_support":
-        return sql_chain(query)
-    
-    else:
-        response = f"I'm sorry, This route {route} is not implemented yet."
-    return response
+    try:
+        route = router(text=query).name
+        if route == "faq":
+            return faq_chain(query)
+        if route == "product_support":
+            return sql_chain(query)
+        return f"I'm sorry, this route ({route}) is not implemented yet."
+    except Exception as e:
+        return (
+            "Something went wrong while processing your request. "
+            f"If you see API or rate-limit errors, set a smaller model in `.env`, e.g. "
+            f"`GROQ_MODEL=llama-3.1-8b-instant`. Details: {e!s}"
+        )
 
 st.title("FAQ Bot")
 

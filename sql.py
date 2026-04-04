@@ -5,12 +5,18 @@ from dotenv import load_dotenv
 import os
 import re
 from groq import Groq
+from groq import APIStatusError
 load_dotenv()
+
+_DEFAULT_GROQ_MODEL = "llama-3.1-8b-instant"
+
+
+def _groq_model() -> str:
+    return os.getenv("GROQ_MODEL") or _DEFAULT_GROQ_MODEL
 
 
 sqlite_Client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 dbPath = Path(__file__).parent / "db.sqlite"
-Groq_Model = os.getenv("GROQ_MODEL")
 
 sql_prompt = """You are an expert in understanding the database schema and generating SQL queries for a natural language question asked
 pertaining to the data you have. The schema is provided in the schema tags. 
@@ -32,7 +38,8 @@ So, make sure to use %LIKE% to find the brand in condition. Never use "ILIKE".
 Create a single SQL query for the question provided. 
 The query should have all the fields in SELECT clause (i.e. SELECT *)
 
-Just the SQL query is needed, nothing more. Always provide the SQL in between the <SQL></SQL> tags."""
+Just the SQL query is needed, nothing more. Always provide the SQL in between the <SQL></SQL> tags.
+Always end the query with LIMIT 15 (or lower) unless the user explicitly asks for a count/aggregate of the entire table."""
 
 
 comprehension_prompt = """You are an expert in understanding the context of the question and replying based on the data pertaining to the question provided. You will be provided with Question: and Data:. The data will be in the form of an array or a dataframe or dict. Reply based on only the data provided as Data for answering the question asked as Question. Do not write anything like 'Based on the data' or any other technical words. Just a plain simple natural language response.
@@ -58,9 +65,9 @@ def generate_sql_query(question):
                 "content": question,
             }
         ],
-        model=os.environ['GROQ_MODEL'],
+        model=_groq_model(),
         temperature=0.2,
-        max_tokens=1024
+        max_tokens=512,
     )
 
     return chat_completion.choices[0].message.content
@@ -76,6 +83,20 @@ def get_data_from_sql(query: str):
     else:
         return "Invalid query"
 
+def _trim_sql_context(records: list, max_rows: int = 12, max_field_len: int = 280) -> list:
+    """Keep Groq requests small: free/on-demand tiers have low TPM limits."""
+    out = []
+    for row in records[:max_rows]:
+        trimmed = {}
+        for key, val in row.items():
+            s = "" if val is None else str(val)
+            if len(s) > max_field_len:
+                s = s[:max_field_len] + "…"
+            trimmed[key] = s
+        out.append(trimmed)
+    return out
+
+
 def data_comprehension(question, context):
     chat_completion = sqlite_Client.chat.completions.create(
         messages=[
@@ -88,15 +109,43 @@ def data_comprehension(question, context):
                 "content": f"QUESTION: {question}. DATA: {context}",
             }
         ],
-        model=os.environ['GROQ_MODEL'],
+        model=_groq_model(),
         temperature=0.2,
-        # max_tokens=1024
+        max_tokens=1024,
     )
 
     return chat_completion.choices[0].message.content
 
+
+def _format_products_plain(records: list) -> str:
+    """Natural-language listing without LLM when Groq rate-limits."""
+    if not records:
+        return "No matching products were found."
+    lines = []
+    for i, row in enumerate(records, start=1):
+        title = row.get("title") or "Product"
+        price = row.get("price")
+        disc = row.get("discount")
+        rating = row.get("avg_rating")
+        link = row.get("product_link") or ""
+        pct = int(float(disc) * 100) if disc is not None else None
+        disc_s = f"{pct} percent off" if pct is not None else "no discount info"
+        lines.append(
+            f"{i}. {title}: Rs. {price} ({disc_s}), Rating: {rating}\n   {link}"
+        )
+    return "\n".join(lines)
+
+
 def sql_chain(question):
-    sql_query = generate_sql_query(question)
+    try:
+        sql_query = generate_sql_query(question)
+    except APIStatusError as e:
+        if getattr(e, "status_code", None) in (413, 429):
+            return (
+                "The AI service hit a usage limit while building your search. "
+                "Set `GROQ_MODEL=llama-3.1-8b-instant` in your `.env` (or upgrade Groq billing), then try again."
+            )
+        raise
     pattern = "<SQL>(.*?)</SQL>"
     matches = re.findall(pattern, sql_query, re.DOTALL)
 
@@ -109,10 +158,15 @@ def sql_chain(question):
     if response is None:
         return "Sorry, there was a problem executing SQL query"
 
-    context = response.to_dict(orient='records')
+    records = response.to_dict(orient='records')
+    context = _trim_sql_context(records)
 
-    answer = data_comprehension(question, context)
-    return answer
+    try:
+        return data_comprehension(question, context)
+    except APIStatusError as e:
+        if getattr(e, "status_code", None) in (413, 429):
+            return _format_products_plain(context)
+        raise
 
 
 
