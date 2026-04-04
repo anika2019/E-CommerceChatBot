@@ -1,0 +1,7 @@
+streamlit
+semantic-router
+chromadb
+pandas
+python-dotenv
+groq
+sentence-transformers
